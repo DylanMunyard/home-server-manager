@@ -29,7 +29,7 @@ export function loadAiConfig(): AiConfig {
   const apiKey = process.env.AZURE_OPENAI_API_KEY?.trim() ?? '';
   const deployment = process.env.AZURE_OPENAI_DEPLOYMENT?.trim() ?? '';
   // Defaults to the deployment's documented version; override per-checkout.
-  const apiVersion = (process.env.AZURE_OPENAI_API_VERSION ?? '2024-12-01-preview').trim();
+  const apiVersion = (process.env.AZURE_OPENAI_API_VERSION ?? '2025-01-01-preview').trim();
 
   const rawEffort = process.env.AZURE_OPENAI_REASONING_EFFORT?.trim().toLowerCase();
   const reasoningEffort = VALID_EFFORT.includes(rawEffort as ReasoningEffort)

@@ -202,7 +202,7 @@ real servers — there is no sandbox. The investigator is read-only via two
 aligned layers (emphatic system prompt + a denylist backstop) that must stay in
 sync; the chat is permissive (human-directed) behind a minimal denylist. **Read
 `api/src/ai/CLAUDE.md` before touching anything in `ai/`** — it documents the
-client quirks (o4-mini reasoning model), the chat/investigator protocols, and
+client quirks (gpt-5-nano reasoning model), the chat/investigator protocols, and
 the safety layers.
 
 ## Media cleanup — Radarr/Sonarr/Plex disk triage

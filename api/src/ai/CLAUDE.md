@@ -12,7 +12,7 @@ directly — plain `fetch`, no SDK (same ethos as `ntfy.ts`).
   from `.env`. Unset ⇒ `enabled: false`, the API still runs, AI no-ops, and the
   UI hides its affordances — the clone-and-go property holds (like ntfy, unlike
   the load-bearing `auth.config.ts`).
-- **Reasoning-model client.** The deployment is `o4-mini` (a reasoning model):
+- **Reasoning-model client.** The deployment is `gpt-5-nano` (a reasoning model):
   the client sends `max_completion_tokens` (NOT `max_tokens`), **omits
   `temperature`** (it rejects a non-default), and may pass `reasoning_effort`.
   `max_completion_tokens` must stay generous — the model spends tokens on hidden

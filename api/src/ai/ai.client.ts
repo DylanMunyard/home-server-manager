@@ -64,7 +64,7 @@ function unconfigured(): true {
  * raw assistant message (incl. any `tool_calls`) so callers can drive a
  * tool-calling loop. `chat()` below wraps this for the simple text case.
  *
- * Tuned for the o-series reasoning deployment (`o4-mini`):
+ * Tuned for a reasoning-model deployment (`gpt-5-nano`):
  *   - uses `max_completion_tokens`, NOT `max_tokens`
  *   - REJECTS a non-default `temperature` — so we never send one
  *   - accepts an optional `reasoning_effort` (low|medium|high)
@@ -86,7 +86,7 @@ export async function chatRaw(
 
   const payload: Record<string, unknown> = {
     messages,
-    // o4-mini is a REASONING model: it spends completion tokens on hidden
+    // gpt-5-nano is a REASONING model: it spends completion tokens on hidden
     // reasoning before any visible output, so this ceiling must be generous or
     // the model can burn the whole budget thinking and return empty content.
     max_completion_tokens: opts?.maxCompletionTokens ?? 25000,
