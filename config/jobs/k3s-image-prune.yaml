@@ -1,5 +1,5 @@
 name: Image prune
-description: Reclaim disk on the k3s node by deleting untagged images left behind by CI pushes
+description: Reclaim disk on the k3s node by deleting untagged images left behind by CI pushes (alerts currently OFF — see notify note)
 schedule: "0 4 1,15 * *"         # 04:00 on the 1st and 15th. Cron has no
                                  # fortnightly, and "*/14" on day-of-month
                                  # restarts each month (29th -> 1st is 3 days);
@@ -18,9 +18,11 @@ params:
                                  # and there's no reason to keep any of them.
   PRUNE_DRY_RUN: "no"
 
-notify:
-  on: [error]                    # no `when`, so `error` = the runbook itself
-                                 # failed (or SSH did). A successful prune is
-                                 # silent by design; the reclaim report lives
-                                 # in the job's Last-run tab.
-  priority: default
+# Alerts OFF since 2026-12-12: only bfstats-backup pushes for now. A failed
+# prune shows in the Jobs UI (Last-run tab). Uncomment to turn alerting back on:
+# notify:
+#   on: [error]                    # no `when`, so `error` = the runbook itself
+#                                  # failed (or SSH did). A successful prune is
+#                                  # silent by design; the reclaim report lives
+#                                  # in the job's Last-run tab.
+#   priority: default

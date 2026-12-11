@@ -1,5 +1,5 @@
 name: VPN watchdog
-description: Reconnect PIA when the box loses its VPN or internet
+description: Reconnect PIA when the box loses its VPN or internet (alerts currently OFF — see notify note)
 schedule: "*/5 * * * *"          # every 5 minutes, in the API process's timezone
 target: bethany/linux-isos        # global server id (<group>/<server>)
 
@@ -10,9 +10,12 @@ when:
 
 then: pia-vpn-reset              # remediation: regen wireguard + restart tunnel
 
-notify:
-  on: [action, error]            # action = reset ran; error = the reset failed
-  priority: high
+# Alerts OFF since 2026-12-12: only bfstats-backup pushes for now. The reset
+# still runs on its own, it just doesn't tell you. Results are in the Jobs UI
+# (Last-run tab). Uncomment to turn alerting back on:
+# notify:
+#   on: [action, error]            # action = reset ran; error = the reset failed
+#   priority: high
 
 # vpn-check detects off-VPN by egress ISP (defaults to "Vocus"); no env needed.
 # To keep your ISP name out of git, set VPN_HOME_ISP in .env and uncomment:

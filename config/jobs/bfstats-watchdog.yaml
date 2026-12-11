@@ -1,5 +1,5 @@
 name: bfstats watchdog
-description: Alert when the node runs hot (CPU/memory) or bfstats.io responds slowly, with .NET diagnostics attached
+description: Alert when the node runs hot (CPU/memory) or bfstats.io responds slowly, with .NET diagnostics attached (alerts currently OFF — see notify note)
 schedule: "* * * * *"            # 1-minute "pings" — with BREACH_COUNT 5, an
                                  # alert fires ~5 minutes into a sustained problem
 target: hetzner/bfstats
@@ -35,11 +35,14 @@ params:
                                  # CPU still alerts on 5 consecutive saturated
                                  # ticks via BREACH_COUNT.
 
-notify:
-  on: [action]                   # action = the alert with diagnostics attached;
-                                 # error omitted — SSH handshake failures are
-                                 # transient and would spam when the box is up
-  priority: high
+# Alerts OFF since 2026-12-12: only bfstats-backup pushes for now. The check
+# and the diagnostics chain still run on a breach; their output is in the Jobs
+# UI (Last-run tab). Uncomment to turn alerting back on:
+# notify:
+#   on: [action]                   # action = the alert with diagnostics attached;
+#                                  # error omitted — SSH handshake failures are
+#                                  # transient and would spam when the box is up
+#   priority: high
 
 investigate: >
   A health signal (CPU above 3 cores, memory above 85%, or bfstats.io slower

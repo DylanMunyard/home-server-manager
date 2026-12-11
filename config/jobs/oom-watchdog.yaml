@@ -3,6 +3,7 @@ description: >
   Page the moment the kernel OOM-kills anything, naming the victim, its RSS, the
   pod that owned it, and — the actionable part — whether the kill was contained
   to a cgroup or went node-wide because the container had no memory limit.
+  (Alerts currently OFF — see notify note.)
 schedule: "*/2 * * * *"          # edge-triggered + watermarked, so the cadence
                                  # only sets latency; no event is ever missed
 target: hetzner/bfstats
@@ -32,11 +33,13 @@ run: oom-check                   # reports kills SINCE THE LAST RUN, so it fires
 params:
   OOM_LOOKBACK_MINS: "15"        # only bounds the FIRST run after a reboot
 
-notify:
-  on: [error]                    # with no `then` chain there is no `action`
-                                 # event; the check's nonzero exit IS the alert
-  priority: max                  # a global OOM can take the node down; this is
-                                 # the one alert worth waking up for
+# Alerts OFF since 2026-12-12: only bfstats-backup pushes for now. OOM kills
+# still show in the Jobs UI (Last-run tab). Uncomment to turn alerting back on:
+# notify:
+#   on: [error]                    # with no `then` chain there is no `action`
+#                                  # event; the check's nonzero exit IS the alert
+#   priority: max                  # a global OOM can take the node down; this is
+#                                  # the one alert worth waking up for
 
 investigate: >
   The kernel OOM-killed a process. Establish first whether it was a GLOBAL kill
