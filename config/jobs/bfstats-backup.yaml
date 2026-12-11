@@ -34,9 +34,11 @@ env:
 
 notify:
   on: [error]                    # no `when`, so `error` = the runbook itself
-                                 # failed. That includes the seed-DB phase: it
-                                 # runs last, after Azure has both archives, and
-                                 # its failure exits nonzero on purpose so a
-                                 # stale CI fixture is loud. A clean backup is
-                                 # silent; the report is in the Last-run tab.
+                                 # failed. Two of the causes come after Azure
+                                 # already has both archives, and still exit
+                                 # nonzero so they're loud: bf42-stats/neo4j not
+                                 # back up after the restart (site down), and the
+                                 # seed-DB phase (stale CI fixture). A clean
+                                 # backup is silent; the report is in the
+                                 # Last-run tab.
   priority: high

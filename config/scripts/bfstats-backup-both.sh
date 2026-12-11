@@ -5,7 +5,9 @@
 # running for read traffic. Scales the Neo4j deployment to 0 (ensuring it flushes and closes
 # store files cleanly), archives the Neo4j PVC and checkpoints/copies the SQLite DB, compresses
 # both with zstd (parallel), and uploads to Azure. Logs progress with timestamps.
-# Re-enables background jobs and restarts Neo4j on completion (success or failure).
+# Re-enables background jobs and restarts Neo4j as soon as the copies are taken (or on any
+# earlier failure). The restart never gates the upload: it's confirmed only after both
+# archives are in Azure, and a restart that hasn't come back by then fails the run.
 #
 # Neo4j 5 Community Edition stores its data at:
 #   <pvc-host-path>/databases/neo4j/   (store files)
@@ -557,15 +559,30 @@ publish_e2e_fixture() {
   log "Seed DB published — CI picks it up on the next run"
 }
 
+# Undo phases 1–2. Tries both steps even if one fails; nonzero if either did.
+restore_cluster() {
+  local rc=0
+  kubectl set env deployment/"${APP_DEP}" -n "${NS}" DISABLE_BACKGROUND_PROCESSING=false >&2 || rc=1
+  kubectl scale deployment/"${NEO4J_DEP}" -n "${NS}" --replicas=1 >&2 || rc=1
+  return $rc
+}
+
+# For a restart that's slow or stuck. Goes into the report because k8s drops
+# events after an hour, usually before anyone has read the alert.
+dump_cluster_state() {
+  kubectl get pods -n "$NS" -o wide >&2 || true
+  kubectl get events -n "$NS" --sort-by=.lastTimestamp 2>/dev/null | tail -25 >&2 || true
+}
+
 # Phase 7 restores the cluster as soon as the copies are done, so the trap only
-# has to back out an *early* exit. Guarded on a state flag rather than $? because
-# the failure mode we actually hit (azcopy eating the script off stdin) exits 0 —
-# an exit-code guard would have left Neo4j scaled to 0. Backups always cleaned up.
+# has to back out an *early* exit (or a Phase 7 restore that itself failed).
+# Guarded on a state flag rather than $? because the failure mode we actually hit
+# (azcopy eating the script off stdin) exits 0 — an exit-code guard would have
+# left Neo4j scaled to 0. Backups always cleaned up.
 restored=0
 trap 'if [ "${restored:-0}" -ne 1 ]; then
         log "Backing out: re-enabling background processing and restarting Neo4j..."
-        kubectl set env deployment/"${APP_DEP}" -n "${NS}" DISABLE_BACKGROUND_PROCESSING=false >&2 || true
-        kubectl scale deployment/"${NEO4J_DEP}" -n "${NS}" --replicas=1 >&2 || true
+        restore_cluster || true
         kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2 || true
       fi
       log "Cleaning up backup files from ${BACKUP_DIR}..."
@@ -638,11 +655,22 @@ sqlite_backup_size=$(du -sh "$sqlite_backup_file" | cut -f1)
 log "Copy complete (${elapsed}s, size: ${sqlite_backup_size})"
 
 # ── Phase 7: re-enable background processing and restart Neo4j ────────────────
+# Nothing from here on needs the cluster: both copies are taken. So nothing in
+# this phase may stop the run. A bare `rollout status` used to trip `set -e` when
+# the restart took longer than 120s, and the EXIT trap then deleted a finished
+# 28G copy before it ever reached Azure. Phase 10 does the real check.
 log "Re-enabling background processing and restarting Neo4j..."
-kubectl set env deployment/"${APP_DEP}" -n "${NS}" DISABLE_BACKGROUND_PROCESSING=false >&2
-kubectl scale deployment/"${NEO4J_DEP}" -n "${NS}" --replicas=1 >&2
-restored=1   # cluster is back to normal — the trap must not redo this
-kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2
+if restore_cluster; then
+  restored=1   # cluster is back to normal — the trap must not redo this
+else
+  log "WARNING: restore failed — carrying on with the upload; retried once the archives are in Azure"
+fi
+# Still wait a little, so the app comes up before zstd takes every core. But a
+# timeout just moves on.
+if ! kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2; then
+  log "WARNING: ${APP_DEP} not back within 120s — uploading anyway; re-checked after the upload"
+  dump_cluster_state
+fi
 
 # ── Phase 8: compress both files with zstd ───────────────────────────────────
 neo4j_backup_file_zst=$(compress_and_report "$neo4j_backup_file" "Neo4j backup")
@@ -661,7 +689,29 @@ log "Neo4j file: $(basename "$neo4j_backup_file_zst") (${neo4j_compressed_size})
 log "SQLite file: $(basename "$sqlite_backup_file_zst") (${sqlite_compressed_size})"
 echo "" >&2
 
-# ── Phase 10: carve + publish the E2E seed DB ─────────────────────────────────
+# ── Phase 10: confirm the cluster came back ───────────────────────────────────
+# Checked only now, with both archives safe. Compress + upload take many minutes,
+# so a normal restart finished long ago and this returns at once. Neither
+# deployment has probes, so "available" just means the container started. The
+# app is `Recreate`, which kills the old pod first, so if the new one still isn't
+# running here bfstats.io is down, and the run fails so the error alert fires.
+restore_status=ok
+if [ "$restored" -ne 1 ]; then
+  log "Retrying the cluster restore..."
+  if restore_cluster; then restored=1; else restore_status=failed; fi
+fi
+for dep in "$APP_DEP" "$NEO4J_DEP"; do
+  kubectl rollout status deployment/"$dep" -n "$NS" --timeout=300s >&2 || restore_status=failed
+done
+if [ "$restore_status" = ok ]; then
+  log "✓ ${APP_DEP} and ${NEO4J_DEP} are back up"
+else
+  log "✗ Cluster did not come back cleanly. The Azure backups above are complete. Pods and recent events:"
+  dump_cluster_state
+fi
+echo "" >&2
+
+# ── Phase 11: carve + publish the E2E seed DB ─────────────────────────────────
 # Deliberately last: Azure already has both archives, so anything that goes
 # wrong from here costs a CI fixture refresh, never a backup. Runs in a subshell
 # so its own `return 1` paths can't unwind the run above.
@@ -692,4 +742,6 @@ case "$seed_status" in
 esac
 echo "" >&2
 
-[ "$seed_status" != "failed" ]
+# Either failure exits nonzero so the job's error alert fires. Neither one
+# cost a backup: both happen after Azure has the archives.
+[ "$restore_status" = ok ] && [ "$seed_status" != "failed" ]
