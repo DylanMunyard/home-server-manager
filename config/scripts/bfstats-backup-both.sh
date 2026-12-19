@@ -582,17 +582,19 @@ start_maintenance_mode() {
     auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
   fi
 
-  # Call via in-cluster service or localhost
-  eval curl -fsSL -X POST "http://bf42-stats.${NS}.svc.cluster.local/stats/admin/maintenance/start" \
-    -H '"Content-Type: application/json"' \
+  # Call via public endpoint, in-cluster service, or localhost
+  curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/start" \
+    -H "Content-Type: application/json" \
     $auth_header \
-    -d "'{\"message\":\"$msg\"}'" >&2 || {
-      # Fallback to direct port / localhost if dns not matching
-      eval curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/start" \
-        -H '"Content-Type: application/json"' \
-        $auth_header \
-        -d "'{\"message\":\"$msg\"}'" >&2 || log "WARNING: Could not trigger maintenance mode API via HTTP"
-    }
+    -d "{\"message\":\"$msg\"}" >&2 || \
+  curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/start" \
+    -H "Content-Type: application/json" \
+    $auth_header \
+    -d "{\"message\":\"$msg\"}" >&2 || \
+  curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/start" \
+    -H "Content-Type: application/json" \
+    $auth_header \
+    -d "{\"message\":\"$msg\"}" >&2 || log "WARNING: Could not trigger maintenance mode API via HTTP"
 }
 
 stop_maintenance_mode() {
@@ -606,13 +608,15 @@ stop_maintenance_mode() {
     auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
   fi
 
-  eval curl -fsSL -X POST "http://bf42-stats.${NS}.svc.cluster.local/stats/admin/maintenance/stop" \
-    -H '"Content-Type: application/json"' \
-    $auth_header >&2 || {
-      eval curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/stop" \
-        -H '"Content-Type: application/json"' \
-        $auth_header >&2 || log "WARNING: Could not stop maintenance mode API via HTTP"
-    }
+  curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/stop" \
+    -H "Content-Type: application/json" \
+    $auth_header >&2 || \
+  curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/stop" \
+    -H "Content-Type: application/json" \
+    $auth_header >&2 || \
+  curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/stop" \
+    -H "Content-Type: application/json" \
+    $auth_header >&2 || log "WARNING: Could not stop maintenance mode API via HTTP"
 }
 
 # For a restart that's slow or stuck. Goes into the report because k8s drops
