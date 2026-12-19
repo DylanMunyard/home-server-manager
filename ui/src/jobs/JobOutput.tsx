@@ -52,7 +52,33 @@ export function TargetBlock({ job, target, ts }: { job: Job; target: string; ts:
 }
 
 export function JobOutput({ job }: { job: Job }) {
-  const { lastRunAt, lastDurationMs, targets } = job.state;
+  const { running, liveOutput, lastRunAt, lastDurationMs, targets } = job.state;
+
+  if (running && liveOutput && Object.keys(liveOutput).length > 0) {
+    return (
+      <div className="job-output">
+        <div className="job-output-when" style={{ color: 'var(--amber, #f59e0b)' }}>
+          ● Execution in progress (live output tail)…
+        </div>
+        {job.targets.map((t) => {
+          const [group, server] = t.split('/');
+          const out = liveOutput[t] || '(connecting / starting runbook…)';
+          return (
+            <div key={t} className="job-output-target">
+              {job.targets.length > 1 && (
+                <div className="job-output-th">
+                  <span className="mono"><span className="dim">{group}/</span>{server}</span>
+                  <span className="job-output-tag warn">running</span>
+                </div>
+              )}
+              <pre className="job-output-pre" style={{ whiteSpace: 'pre-wrap' }}>{out}</pre>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   if (!lastRunAt) {
     return (
       <div className="job-output empty">

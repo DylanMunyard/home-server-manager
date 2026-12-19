@@ -36,7 +36,7 @@ function JobRow({ job, active, onPick }: { job: Job; active: boolean; onPick: ()
 }
 
 export function JobsView() {
-  const { jobs, error, run, runningId } = useJobs();
+  const { jobs, error, run, cancel, runningId, cancellingId } = useJobs();
   const aiEnabled = !!useAiStatus()?.enabled;
   const [params, setParams] = useSearchParams();
   const selId = params.get('job');
@@ -77,6 +77,7 @@ export function JobsView() {
 
   const state = job ? uiState(job.state.running) : 'armed';
   const isRunning = !!job && (job.state.running || runningId === job.id);
+  const isCancelling = !!job && cancellingId === job.id;
   // The investigation tab is available when AI is configured (test any job) or
   // the job opts into auto-firing. Don't strand it when neither holds.
   const showInvestigation = aiEnabled || !!job?.investigate;
@@ -117,14 +118,24 @@ export function JobsView() {
                   {job.description && <div className="desc">{job.description}</div>}
                 </div>
                 <div className="job-head-actions">
-                  <button
-                    data-variant="run"
-                    disabled={isRunning}
-                    onClick={() => run(job.id)}
-                  >
-                    {isRunning ? 'Running…' : 'Run now'}
-                  </button>
-                  {!!job.then?.length && (
+                  {isRunning ? (
+                    <button
+                      data-variant="danger"
+                      disabled={isCancelling}
+                      onClick={() => cancel(job.id)}
+                      title="Cancel the running job execution"
+                    >
+                      {isCancelling ? 'Cancelling…' : 'Cancel run'}
+                    </button>
+                  ) : (
+                    <button
+                      data-variant="run"
+                      onClick={() => run(job.id)}
+                    >
+                      Run now
+                    </button>
+                  )}
+                  {!!job.then?.length && !isRunning && (
                     <button
                       disabled={isRunning}
                       onClick={() => run(job.id, true)}

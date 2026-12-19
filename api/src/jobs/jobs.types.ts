@@ -77,6 +77,7 @@ export type TargetRunState = {
  */
 export type JobRunState = {
   running: boolean;
+  liveOutput?: Record<string, string>; // target -> live streamed stdout/stderr buffer
   lastRunAt?: string;        // ISO timestamp
   lastDurationMs?: number;
   targets: Record<string, TargetRunState>;

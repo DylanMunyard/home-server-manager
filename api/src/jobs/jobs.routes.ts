@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { loadJobs, loadJob } from './jobs.loader.js';
-import { executeJob, getState } from './jobs.runner.js';
+import { executeJob, getState, cancelJob } from './jobs.runner.js';
 import { getHistory } from './jobs.history.js';
 import { nextRuns } from './jobs.scheduler.js';
 import { latestForTarget, startInvestigation } from '../ai/ai.investigate.js';
@@ -60,6 +60,14 @@ export async function jobsRoutes(app: FastifyInstance) {
     if (!job) return reply.code(404).send({ error: 'not found' });
     await executeJob(job, { forceTrigger: req.body?.force === true });
     return { ...job, nextRunAt: nextRuns()[job.id] ?? null, state: stateWithInvestigations(job.id) };
+  });
+
+  // Cancel an in-flight job run
+  app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req, reply) => {
+    const job = await loadJob(req.params.id);
+    if (!job) return reply.code(404).send({ error: 'not found' });
+    const stopped = cancelJob(job.id);
+    return { cancelled: stopped, ...job, nextRunAt: nextRuns()[job.id] ?? null, state: stateWithInvestigations(job.id) };
   });
 
   // Manually kick off an AI investigation against the target's LAST run — a test

@@ -1,7 +1,7 @@
 import { expandEnv } from '../config.js';
 import { loadServer } from '../servers/servers.loader.js';
 import { loadRunbook, resolveParamValues, type Runbook } from '../runbooks/runbooks.loader.js';
-import { collectScript } from '../ssh/ssh.collect.js';
+import { runScript, type RunEvent } from '../ssh/ssh.session.js';
 import { exportPrelude } from '../ssh/prelude.js';
 import { sendAlert } from '../alerts/ntfy.js';
 import { recordRun, rollupOutcome } from './jobs.history.js';
@@ -10,6 +10,7 @@ import type { JobConfig, JobRunState, RunResult, TargetRunState, Trigger } from 
 // In-memory job state. Lost on restart by design — the scheduler just starts
 // fresh. No DB, no state file (see plan / CLAUDE.md no-persistence rule).
 const state = new Map<string, JobRunState>();
+const activeHandles = new Map<string, Array<{ cancel: () => void }>>();
 
 export function getState(id: string): JobRunState {
   let s = state.get(id);
@@ -18,6 +19,18 @@ export function getState(id: string): JobRunState {
     state.set(id, s);
   }
   return s;
+}
+
+export function cancelJob(id: string): boolean {
+  const handles = activeHandles.get(id);
+  if (!handles || handles.length === 0) return false;
+  for (const h of handles) {
+    try { h.cancel(); } catch { /* ignore */ }
+  }
+  activeHandles.delete(id);
+  const s = getState(id);
+  s.running = false;
+  return true;
 }
 
 export function allStates(): Record<string, JobRunState> {
@@ -124,6 +137,56 @@ function actionAlertBody(target: string, job: JobConfig, check: RunResult, actio
   return parts.join('\n');
 }
 
+function collectWithLiveStream(
+  jobId: string,
+  target: string,
+  server: any,
+  script: string,
+  appendLive: (chunk: string) => void,
+): Promise<RunResult> {
+  const start = Date.now();
+  return new Promise((resolve) => {
+    let connected = false;
+    let stdout = '';
+    let stderr = '';
+    let exitCode: number | null = null;
+    let signal: string | null | undefined;
+    let error: string | undefined;
+
+    const handle = runScript(server, script, (e: RunEvent) => {
+      switch (e.type) {
+        case 'connect':
+          connected = true;
+          break;
+        case 'stdout':
+          stdout += e.data;
+          appendLive(e.data);
+          break;
+        case 'stderr':
+          stderr += e.data;
+          appendLive(e.data);
+          break;
+        case 'exit':
+          exitCode = e.code;
+          signal = e.signal;
+          break;
+        case 'error':
+          error = e.message;
+          appendLive(`\n[error: ${e.message}]\n`);
+          break;
+      }
+    });
+
+    const list = activeHandles.get(jobId) ?? [];
+    list.push(handle);
+    activeHandles.set(jobId, list);
+
+    handle.done.then(() => {
+      resolve({ connected, stdout, stderr, exitCode, signal, error, durationMs: Date.now() - start });
+    });
+  });
+}
+
 /**
  * Run the job's check (+ optional `then` + alerts) against ONE target, returning
  * that target's outcome. Never throws — a bad target must not abort its siblings
@@ -132,6 +195,17 @@ function actionAlertBody(target: string, job: JobConfig, check: RunResult, actio
  */
 async function runOnTarget(job: JobConfig, target: string, forceTrigger: boolean): Promise<TargetRunState> {
   const ts: TargetRunState = {};
+  const s = getState(job.id);
+  if (!s.liveOutput) s.liveOutput = {};
+  s.liveOutput[target] = '';
+
+  const append = (chunk: string) => {
+    if (!s.liveOutput) s.liveOutput = {};
+    const curr = s.liveOutput[target] ?? '';
+    // Cap in-memory live tail at 50KB per target
+    s.liveOutput[target] = (curr + chunk).slice(-50000);
+  };
+
   try {
     const server = await loadServer(target);
     if (!server) throw new Error(`unknown target '${target}'`);
@@ -139,32 +213,22 @@ async function runOnTarget(job: JobConfig, target: string, forceTrigger: boolean
     const checkRunbook = await loadRunbook(job.run);
     if (!checkRunbook) throw new Error(`unknown run runbook '${job.run}'`);
 
-    // Resolving `env` throws here if a ${VAR} is unset, which the catch turns
-    // into this target's lastError (no process crash, siblings unaffected).
-    const check = await collectScript(server, runbookPrelude(checkRunbook, job) + checkRunbook.contents);
+    const check = await collectWithLiveStream(job.id, target, server, runbookPrelude(checkRunbook, job) + checkRunbook.contents, append);
     ts.lastCheck = check;
 
-    // A forced run ("Test fire") treats the gate as tripped no matter what the
-    // check said — the real `then` chain runs and the real alerts fire, which
-    // is the only honest way to test the whole pipeline on a healthy box.
     const triggered = forceTrigger || (job.when ? triggerMatches(job.when, check) : false);
     ts.lastTriggered = triggered;
 
-    // The "work runbooks" whose failure counts as an `error` for alerting:
-    // the `then` chain if it ran, else the check when the job has no `when`
-    // (i.e. the check IS the work). A check with a `when` is a signal — its
-    // nonzero exit is the trigger, not a failure.
-    //
-    // The chain runs SEQUENTIALLY in declared order — responses often sample
-    // the same resources (perf, nsenter) and their sections should read in
-    // order in the alert. One failing doesn't stop the rest: a later runbook
-    // may still carry the useful signal.
     const actions: ActionRun[] = [];
     if (triggered && job.then) {
       for (const id of job.then) {
         const actionRunbook = await loadRunbook(id);
         if (!actionRunbook) throw new Error(`unknown then runbook '${id}'`);
-        actions.push({ runbook: id, result: await collectScript(server, runbookPrelude(actionRunbook, job) + actionRunbook.contents) });
+        append(`\n--- then: ${id} ---\n`);
+        actions.push({
+          runbook: id,
+          result: await collectWithLiveStream(job.id, target, server, runbookPrelude(actionRunbook, job) + actionRunbook.contents, append),
+        });
       }
       ts.lastActions = actions;
     }
@@ -274,7 +338,9 @@ export async function executeJob(job: JobConfig, opts: { forceTrigger?: boolean 
     const results = await Promise.all(job.targets.map((t) => runOnTarget(job, t, opts.forceTrigger ?? false)));
     job.targets.forEach((t, i) => { s.targets[t] = results[i]; });
   } finally {
+    activeHandles.delete(job.id);
     s.running = false;
+    delete s.liveOutput;
     s.lastRunAt = new Date(start).toISOString();
     s.lastDurationMs = Date.now() - start;
     recordRun(job, {

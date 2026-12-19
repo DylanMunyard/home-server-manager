@@ -107,6 +107,7 @@ export type TargetRunState = {
 // per target (keyed by global server id). Past runs: see JobHistoryEntry.
 export type JobRunState = {
   running: boolean;
+  liveOutput?: Record<string, string>;
   lastRunAt?: string;
   lastDurationMs?: number;
   targets: Record<string, TargetRunState>;
@@ -468,6 +469,11 @@ export function deleteSeason(seriesId: number, seasonNumber: number) {
 // test the alert pipeline on a healthy box.
 export async function runJob(id: string, force = false): Promise<Job> {
   const r = await apiPost(`/api/jobs/${encodeURIComponent(id)}/run`, 'failed to run job', force ? { force: true } : undefined);
+  return r.json();
+}
+
+export async function cancelJobRun(id: string): Promise<Job> {
+  const r = await apiPost(`/api/jobs/${encodeURIComponent(id)}/cancel`, 'failed to cancel job');
   return r.json();
 }
 
