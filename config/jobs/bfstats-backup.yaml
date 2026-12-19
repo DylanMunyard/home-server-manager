@@ -21,6 +21,7 @@ run: bfstats-backup-both         # does the work and prints its own report; it
 # prompt for them; for a job the env value wins (see runbookPrelude).
 env:
   AZURE_SAS_URL: ${BFSTATS_AZURE_SAS_URL}   # container SAS with write perms
+  ADMIN_API_KEY: ${BFSTATS_ADMIN_API_KEY}   # admin API key for maintenance mode
   E2E_GH_TOKEN: ${BFSTATS_E2E_GH_TOKEN}     # GitHub PAT, contents:write on the
                                             # e2e-fixture release. Unset ⇒ the
                                             # job errors every Friday rather than

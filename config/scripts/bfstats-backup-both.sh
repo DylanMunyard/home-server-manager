@@ -30,6 +30,7 @@
 #   DB_PATH:    { label: "Path to sqlite db (blank = auto-locate on k3s PVC)", default: "" }
 #   BACKUP_DIR: { label: "Host backup directory", default: "/backup" }
 #   AZURE_SAS_URL: { label: "Azure Blob SAS URL (e.g., https://account.blob.core.windows.net/container?sv=...)", required: true }
+#   ADMIN_API_KEY: { label: "bfstats admin API key for maintenance mode (blank = auto-read from k8s secret)", default: "" }
 #   E2E_GH_TOKEN: { label: "GitHub token with contents:write (blank = skip the seed DB entirely)", default: "" }
 #   E2E_GH_REPO: { label: "Repo owning the e2e-fixture release", default: "sila-skandia/bfstats" }
 #   E2E_KEEP_PROFILES: { label: "Comma-separated Users.Id whose linked gamertags survive (blank = drop all)", default: "1" }
@@ -562,9 +563,56 @@ publish_e2e_fixture() {
 # Undo phases 1–2. Tries both steps even if one fails; nonzero if either did.
 restore_cluster() {
   local rc=0
-  kubectl set env deployment/"${APP_DEP}" -n "${NS}" DISABLE_BACKGROUND_PROCESSING=false >&2 || rc=1
+  log "Stopping maintenance mode on ${APP_DEP}..."
+  stop_maintenance_mode || rc=1
+  log "Scaling up ${NEO4J_DEP}..."
   kubectl scale deployment/"${NEO4J_DEP}" -n "${NS}" --replicas=1 >&2 || rc=1
   return $rc
+}
+
+start_maintenance_mode() {
+  local msg="⚠️ **Weekly backup in progress.** Match stats will resume recording soon"
+  local key="${ADMIN_API_KEY:-}"
+  if [ -z "$key" ]; then
+    key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  fi
+
+  local auth_header=""
+  if [ -n "$key" ]; then
+    auth_header="-H \"X-Admin-Key: ${key}\""
+  fi
+
+  # Call via in-cluster service or localhost
+  eval curl -fsSL -X POST "http://bf42-stats.${NS}.svc.cluster.local/stats/admin/maintenance/start" \
+    -H '"Content-Type: application/json"' \
+    $auth_header \
+    -d "'{\"message\":\"$msg\"}'" >&2 || {
+      # Fallback to direct port / localhost if dns not matching
+      eval curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/start" \
+        -H '"Content-Type: application/json"' \
+        $auth_header \
+        -d "'{\"message\":\"$msg\"}'" >&2 || log "WARNING: Could not trigger maintenance mode API via HTTP"
+    }
+}
+
+stop_maintenance_mode() {
+  local key="${ADMIN_API_KEY:-}"
+  if [ -z "$key" ]; then
+    key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
+  fi
+
+  local auth_header=""
+  if [ -n "$key" ]; then
+    auth_header="-H \"X-Admin-Key: ${key}\""
+  fi
+
+  eval curl -fsSL -X POST "http://bf42-stats.${NS}.svc.cluster.local/stats/admin/maintenance/stop" \
+    -H '"Content-Type: application/json"' \
+    $auth_header >&2 || {
+      eval curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/stop" \
+        -H '"Content-Type: application/json"' \
+        $auth_header >&2 || log "WARNING: Could not stop maintenance mode API via HTTP"
+    }
 }
 
 # For a restart that's slow or stuck. Goes into the report because k8s drops
@@ -581,23 +629,28 @@ dump_cluster_state() {
 # left Neo4j scaled to 0. Backups always cleaned up.
 restored=0
 trap 'if [ "${restored:-0}" -ne 1 ]; then
-        log "Backing out: re-enabling background processing and restarting Neo4j..."
+        log "Backing out: stopping maintenance mode and restarting Neo4j..."
         restore_cluster || true
-        kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2 || true
       fi
       log "Cleaning up backup files from ${BACKUP_DIR}..."
       rm -f "${BACKUP_DIR}"/bfstats-neo4j-latest.* "${BACKUP_DIR}"/bfstats-sqlite-latest.* 2>/dev/null || true
       rm -rf "${BACKUP_DIR}/e2e" 2>/dev/null || true' EXIT
 
-# Create backup directory if needed
+# Create backup and log directory if needed
 mkdir -p "$BACKUP_DIR"
+mkdir -p "${BACKUP_DIR}/logs"
 
-# ── Phase 1: disable background processing ───────────────────────────────────
-log "Disabling background processing (API reads stay online)..."
-kubectl set env deployment/"${APP_DEP}" -n "${NS}" DISABLE_BACKGROUND_PROCESSING=true >&2
+# Log persistence: preserve full backup log with timestamp on the host
+LOG_FILE="${BACKUP_DIR}/logs/bfstats-backup-$(date +%Y%m%d_%H%M%S).log"
+log "Recording persistent log to ${LOG_FILE}"
+exec > >(tee -a "$LOG_FILE") 2>&1
 
-log "Waiting for rollout to complete (pods restarting)..."
-kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2
+# Prune logs older than 30 days
+find "${BACKUP_DIR}/logs" -type f -name "bfstats-backup-*.log" -mtime +30 -delete 2>/dev/null || true
+
+# ── Phase 1: enable maintenance mode (API reads stay online, notice shown) ─────
+log "Activating maintenance mode (API reads stay online, DB writes paused)..."
+start_maintenance_mode || true
 
 # ── Phase 2: shut down Neo4j cleanly ──────────────────────────────────────────
 log "Scaling down ${NEO4J_DEP} (flushing and closing store files)..."
@@ -654,22 +707,13 @@ elapsed=$((end - start))
 sqlite_backup_size=$(du -sh "$sqlite_backup_file" | cut -f1)
 log "Copy complete (${elapsed}s, size: ${sqlite_backup_size})"
 
-# ── Phase 7: re-enable background processing and restart Neo4j ────────────────
-# Nothing from here on needs the cluster: both copies are taken. So nothing in
-# this phase may stop the run. A bare `rollout status` used to trip `set -e` when
-# the restart took longer than 120s, and the EXIT trap then deleted a finished
-# 28G copy before it ever reached Azure. Phase 10 does the real check.
-log "Re-enabling background processing and restarting Neo4j..."
+# ── Phase 7: stop maintenance mode and restart Neo4j immediately ──────────────
+# Nothing from here on needs the cluster: both copies are taken.
+log "Disabling maintenance mode and restarting Neo4j..."
 if restore_cluster; then
   restored=1   # cluster is back to normal — the trap must not redo this
 else
   log "WARNING: restore failed — carrying on with the upload; retried once the archives are in Azure"
-fi
-# Still wait a little, so the app comes up before zstd takes every core. But a
-# timeout just moves on.
-if ! kubectl rollout status deployment/"${APP_DEP}" -n "${NS}" --timeout=120s >&2; then
-  log "WARNING: ${APP_DEP} not back within 120s — uploading anyway; re-checked after the upload"
-  dump_cluster_state
 fi
 
 # ── Phase 8: compress both files with zstd ───────────────────────────────────
