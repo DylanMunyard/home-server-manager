@@ -579,7 +579,7 @@ start_maintenance_mode() {
 
   local auth_header=""
   if [ -n "$key" ]; then
-    auth_header="-H \"X-Admin-Key: ${key}\""
+    auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
   fi
 
   # Call via in-cluster service or localhost
@@ -603,7 +603,7 @@ stop_maintenance_mode() {
 
   local auth_header=""
   if [ -n "$key" ]; then
-    auth_header="-H \"X-Admin-Key: ${key}\""
+    auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
   fi
 
   eval curl -fsSL -X POST "http://bf42-stats.${NS}.svc.cluster.local/stats/admin/maintenance/stop" \
