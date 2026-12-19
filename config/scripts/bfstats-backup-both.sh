@@ -577,31 +577,56 @@ start_maintenance_mode() {
     key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
   fi
 
-  log "Triggering maintenance mode via local pod IP..."
+  log "Triggering maintenance mode on API..."
   local pod_ip
   pod_ip=$(kubectl get pod -l "app=${APP_DEP}" -n "${NS}" -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)
 
-  if [ -n "$pod_ip" ] && curl -fsSL -X POST "http://${pod_ip}:8080/stats/admin/maintenance/start" \
-    -H "Content-Type: application/json" \
-    -H "Authorization: Bearer ${key}" \
-    -H "X-Api-Key: ${key}" \
-    -d "{\"message\":\"$msg\"}" >&2; then
-    log "✓ Maintenance mode activated via pod IP (${pod_ip}:8080)"
-    return 0
+  local success=0
+
+  # 1. Try direct pod IP:8080 (always accessible directly on the k3s host node)
+  if [ -n "$pod_ip" ]; then
+    log "Trying pod IP http://${pod_ip}:8080/stats/admin/maintenance/start..."
+    if curl -s -S -X POST "http://${pod_ip}:8080/stats/admin/maintenance/start" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" \
+      -d "{\"message\":\"$msg\"}" >&2; then
+      log "✓ Maintenance mode activated via pod IP"
+      success=1
+    fi
   fi
 
-  log "Fallback: triggering maintenance mode via public endpoint..."
-  if curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/start" \
-    -H "Content-Type: application/json" \
-    -H "Authorization: Bearer ${key}" \
-    -H "X-Api-Key: ${key}" \
-    -d "{\"message\":\"$msg\"}" >&2; then
-    log "✓ Maintenance mode activated via https://bfstats.io"
-    return 0
+  # 2. Try in-cluster service DNS
+  if [ "$success" -eq 0 ]; then
+    log "Trying in-cluster service http://bf42-stats-service.${NS}.svc.cluster.local:8080..."
+    if curl -s -S -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/start" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" \
+      -d "{\"message\":\"$msg\"}" >&2; then
+      log "✓ Maintenance mode activated via in-cluster service"
+      success=1
+    fi
   fi
 
-  log "WARNING: Could not activate maintenance mode"
-  return 1
+  # 3. Try public endpoint
+  if [ "$success" -eq 0 ]; then
+    log "Trying public endpoint https://bfstats.io/stats/admin/maintenance/start..."
+    if curl -s -S -X POST "https://bfstats.io/stats/admin/maintenance/start" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" \
+      -d "{\"message\":\"$msg\"}" >&2; then
+      log "✓ Maintenance mode activated via https://bfstats.io"
+      success=1
+    fi
+  fi
+
+  if [ "$success" -eq 0 ]; then
+    log "ERROR: Failed to activate maintenance mode on API! Aborting backup to prevent corrupt snapshot."
+    return 1
+  fi
+  return 0
 }
 
 stop_maintenance_mode() {
@@ -610,29 +635,45 @@ stop_maintenance_mode() {
     key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
   fi
 
-  log "Stopping maintenance mode via local pod IP..."
+  log "Deactivating maintenance mode on API..."
   local pod_ip
   pod_ip=$(kubectl get pod -l "app=${APP_DEP}" -n "${NS}" -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)
 
-  if [ -n "$pod_ip" ] && curl -fsSL -X POST "http://${pod_ip}:8080/stats/admin/maintenance/stop" \
-    -H "Content-Type: application/json" \
-    -H "Authorization: Bearer ${key}" \
-    -H "X-Api-Key: ${key}" >&2; then
-    log "✓ Maintenance mode deactivated via pod IP (${pod_ip}:8080)"
-    return 0
+  local success=0
+
+  if [ -n "$pod_ip" ]; then
+    if curl -s -S -X POST "http://${pod_ip}:8080/stats/admin/maintenance/stop" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" >&2; then
+      log "✓ Maintenance mode deactivated via pod IP"
+      success=1
+    fi
   fi
 
-  log "Fallback: stopping maintenance mode via public endpoint..."
-  if curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/stop" \
-    -H "Content-Type: application/json" \
-    -H "Authorization: Bearer ${key}" \
-    -H "X-Api-Key: ${key}" >&2; then
-    log "✓ Maintenance mode deactivated via https://bfstats.io"
-    return 0
+  if [ "$success" -eq 0 ]; then
+    if curl -s -S -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/stop" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" >&2; then
+      log "✓ Maintenance mode deactivated via in-cluster service"
+      success=1
+    fi
   fi
 
-  log "WARNING: Could not deactivate maintenance mode"
-  return 1
+  if [ "$success" -eq 0 ]; then
+    if curl -s -S -X POST "https://bfstats.io/stats/admin/maintenance/stop" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer ${key}" \
+      -H "X-Api-Key: ${key}" >&2; then
+      log "✓ Maintenance mode deactivated via https://bfstats.io"
+      success=1
+    fi
+  fi
+
+  if [ "$success" -eq 0 ]; then
+    log "WARNING: Could not deactivate maintenance mode automatically"
+  fi
 }
 
 # For a restart that's slow or stuck. Goes into the report because k8s drops
@@ -670,7 +711,10 @@ find "${BACKUP_DIR}/logs" -type f -name "bfstats-backup-*.log" -mtime +30 -delet
 
 # ── Phase 1: enable maintenance mode (API reads stay online, notice shown) ─────
 log "Activating maintenance mode (API reads stay online, DB writes paused)..."
-start_maintenance_mode || true
+start_maintenance_mode || {
+  log "FATAL: Could not activate maintenance mode on API. Halting backup run."
+  exit 1
+}
 
 # ── Phase 2: shut down Neo4j cleanly ──────────────────────────────────────────
 log "Scaling down ${NEO4J_DEP} (flushing and closing store files)..."
