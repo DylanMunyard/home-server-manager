@@ -720,10 +720,20 @@ log "Running pre-flight cleanup on host OS disk..."
 rm -f "${BACKUP_DIR}"/bfstats-neo4j-latest.* "${BACKUP_DIR}"/bfstats-sqlite-latest.* 2>/dev/null || true
 rm -rf "${BACKUP_DIR}/e2e" 2>/dev/null || true
 
-# 2. Prune rotated/stale container logs (> 3 days old)
+# 2. Vacuum systemd journals (> 3 days old)
+if command -v journalctl >/dev/null 2>&1; then
+  journalctl --vacuum-time=3d >/dev/null 2>&1 || true
+fi
+
+# 3. Clean apt cache
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get clean >/dev/null 2>&1 || true
+fi
+
+# 4. Prune rotated/stale container logs (> 3 days old)
 find /var/log/pods /var/log/containers -type f \( -name "*.gz" -o -name "*.1" -o -name "*.log.*" -o -mtime +3 \) -delete 2>/dev/null || true
 
-# 3. Prune untagged/superseded container images
+# 5. Prune untagged/superseded container images
 if command -v k3s >/dev/null 2>&1 && k3s crictl version >/dev/null 2>&1; then
   log "Pruning superseded container images..."
   inuse="$(k3s crictl ps -a -o json 2>/dev/null | grep -o 'sha256:[a-f0-9]\{64\}' | sed 's/^sha256://' | cut -c1-13 | sort -u)"
