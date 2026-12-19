@@ -577,24 +577,37 @@ start_maintenance_mode() {
     key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
   fi
 
-  local auth_header=""
-  if [ -n "$key" ]; then
-    auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
+  # 1. First try in-cluster internal service (script runs directly on the Hetzner k3s host as root)
+  if curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/start" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" \
+    -d "{\"message\":\"$msg\"}" >&2; then
+    log "✓ Maintenance mode started via in-cluster service"
+    return 0
   fi
 
-  # Call via public endpoint, in-cluster service, or localhost
-  curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/start" \
+  # 2. Try public HTTPS endpoint
+  if curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/start" \
     -H "Content-Type: application/json" \
-    $auth_header \
-    -d "{\"message\":\"$msg\"}" >&2 || \
-  curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/start" \
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" \
+    -d "{\"message\":\"$msg\"}" >&2; then
+    log "✓ Maintenance mode started via public endpoint"
+    return 0
+  fi
+
+  # 3. Fallback to host port
+  if curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/start" \
     -H "Content-Type: application/json" \
-    $auth_header \
-    -d "{\"message\":\"$msg\"}" >&2 || \
-  curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/start" \
-    -H "Content-Type: application/json" \
-    $auth_header \
-    -d "{\"message\":\"$msg\"}" >&2 || log "WARNING: Could not trigger maintenance mode API via HTTP"
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" \
+    -d "{\"message\":\"$msg\"}" >&2; then
+    log "✓ Maintenance mode started via localhost:8080"
+    return 0
+  fi
+
+  log "WARNING: Could not trigger maintenance mode API via HTTP"
 }
 
 stop_maintenance_mode() {
@@ -603,20 +616,34 @@ stop_maintenance_mode() {
     key=$(kubectl get secret -n "$NS" bf42-stats-secrets -o jsonpath='{.data.ADMIN_API_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)
   fi
 
-  local auth_header=""
-  if [ -n "$key" ]; then
-    auth_header="-H \"Authorization: Bearer ${key}\" -H \"X-Api-Key: ${key}\" -H \"X-Admin-Key: ${key}\""
+  # 1. First try in-cluster internal service
+  if curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/stop" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" >&2; then
+    log "✓ Maintenance mode stopped via in-cluster service"
+    return 0
   fi
 
-  curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/stop" \
+  # 2. Try public HTTPS endpoint
+  if curl -fsSL -X POST "https://bfstats.io/stats/admin/maintenance/stop" \
     -H "Content-Type: application/json" \
-    $auth_header >&2 || \
-  curl -fsSL -X POST "http://bf42-stats-service.${NS}.svc.cluster.local:8080/stats/admin/maintenance/stop" \
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" >&2; then
+    log "✓ Maintenance mode stopped via public endpoint"
+    return 0
+  fi
+
+  # 3. Fallback to host port
+  if curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/stop" \
     -H "Content-Type: application/json" \
-    $auth_header >&2 || \
-  curl -fsSL -X POST "http://127.0.0.1:8080/stats/admin/maintenance/stop" \
-    -H "Content-Type: application/json" \
-    $auth_header >&2 || log "WARNING: Could not stop maintenance mode API via HTTP"
+    -H "Authorization: Bearer ${key}" \
+    -H "X-Api-Key: ${key}" >&2; then
+    log "✓ Maintenance mode stopped via localhost:8080"
+    return 0
+  fi
+
+  log "WARNING: Could not stop maintenance mode API via HTTP"
 }
 
 # For a restart that's slow or stuck. Goes into the report because k8s drops
