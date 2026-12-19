@@ -689,13 +689,18 @@ dump_cluster_state() {
 # (azcopy eating the script off stdin) exits 0 — an exit-code guard would have
 # left Neo4j scaled to 0. Backups always cleaned up.
 restored=0
-trap 'if [ "${restored:-0}" -ne 1 ]; then
-        log "Backing out: stopping maintenance mode and restarting Neo4j..."
-        restore_cluster || true
-      fi
-      log "Cleaning up backup files from ${BACKUP_DIR}..."
-      rm -f "${BACKUP_DIR}"/bfstats-neo4j-latest.* "${BACKUP_DIR}"/bfstats-sqlite-latest.* 2>/dev/null || true
-      rm -rf "${BACKUP_DIR}/e2e" 2>/dev/null || true' EXIT
+cleanup_on_exit() {
+  local exit_code=$?
+  if [ "${restored:-0}" -ne 1 ]; then
+    log "Backing out: stopping maintenance mode and restarting Neo4j..."
+    restore_cluster || true
+  fi
+  log "Cleaning up temporary backup archives from ${BACKUP_DIR}..."
+  rm -f "${BACKUP_DIR}"/bfstats-neo4j-latest.* "${BACKUP_DIR}"/bfstats-sqlite-latest.* 2>/dev/null || true
+  rm -rf "${BACKUP_DIR}/e2e" 2>/dev/null || true
+  exit $exit_code
+}
+trap cleanup_on_exit EXIT INT TERM
 
 # Create backup and log directory if needed
 mkdir -p "$BACKUP_DIR"
@@ -708,6 +713,29 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 
 # Prune logs older than 30 days
 find "${BACKUP_DIR}/logs" -type f -name "bfstats-backup-*.log" -mtime +30 -delete 2>/dev/null || true
+
+# ── Phase 0: pre-flight cleanup on OS disk ────────────────────────────────────
+log "Running pre-flight cleanup on host OS disk..."
+# 1. Clean previous backup residues
+rm -f "${BACKUP_DIR}"/bfstats-neo4j-latest.* "${BACKUP_DIR}"/bfstats-sqlite-latest.* 2>/dev/null || true
+rm -rf "${BACKUP_DIR}/e2e" 2>/dev/null || true
+
+# 2. Prune rotated/stale container logs (> 3 days old)
+find /var/log/pods /var/log/containers -type f \( -name "*.gz" -o -name "*.1" -o -name "*.log.*" -o -mtime +3 \) -delete 2>/dev/null || true
+
+# 3. Prune untagged/superseded container images
+if command -v k3s >/dev/null 2>&1 && k3s crictl version >/dev/null 2>&1; then
+  log "Pruning superseded container images..."
+  inuse="$(k3s crictl ps -a -o json 2>/dev/null | grep -o 'sha256:[a-f0-9]\{64\}' | sed 's/^sha256://' | cut -c1-13 | sort -u)"
+  k3s crictl images 2>/dev/null | awk 'NR > 1 && $2 == "<none>" {print $3}' | while read -r id; do
+    [ -n "$id" ] || continue
+    if ! printf '%s\n' "$inuse" | grep -qx "$id"; then
+      k3s crictl rmi "$id" 2>/dev/null || true
+    fi
+  done
+fi
+df_root=$(df -h / | awk 'NR==2 {print $4 " available (" $5 " used)"}')
+log "OS disk space after pre-flight cleanup: ${df_root}"
 
 # ── Phase 1: enable maintenance mode (API reads stay online, notice shown) ─────
 log "Activating maintenance mode (API reads stay online, DB writes paused)..."
@@ -733,19 +761,19 @@ db=$(locate_db "${DB_PATH:-}")
 db_size=$(du -sh "$db" | cut -f1)
 log "SQLite database located (size: ${db_size})"
 
-# ── Phase 5: archive Neo4j PVC to tar ─────────────────────────────────────────
-neo4j_backup_file="${BACKUP_DIR}/bfstats-neo4j-latest.tar"
-log "Archiving Neo4j data to ${neo4j_backup_file}..."
+# ── Phase 5: stream archive Neo4j PVC directly into zstd ──────────────────────
+neo4j_backup_file_zst="${BACKUP_DIR}/bfstats-neo4j-latest.tar.zst"
+log "Streaming Neo4j data into ${neo4j_backup_file_zst} (zstd compressed)..."
 
 start=$(date +%s)
-tar -cf "$neo4j_backup_file" -C "$pvc_path" .
+tar -C "$pvc_path" -cf - . | zstd -f --ultra --long -T0 -o "$neo4j_backup_file_zst"
 end=$(date +%s)
 elapsed=$((end - start))
 
-neo4j_backup_size=$(du -sh "$neo4j_backup_file" | cut -f1)
-log "Archive complete (${elapsed}s, size: ${neo4j_backup_size})"
+neo4j_compressed_size=$(du -sh "$neo4j_backup_file_zst" | cut -f1)
+log "Neo4j compressed archive complete (${elapsed}s, size: ${neo4j_compressed_size})"
 
-# ── Phase 6: checkpoint SQLite WAL and copy to backup dir ──────────────────────
+# ── Phase 6: checkpoint SQLite WAL and stream directly into zstd ──────────────
 log "Checkpointing SQLite WAL (TRUNCATE mode)..."
 start=$(date +%s)
 sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null
@@ -760,19 +788,19 @@ if [ "$wal_size" -gt 0 ]; then
   exit 1
 fi
 
-sqlite_backup_file="${BACKUP_DIR}/bfstats-sqlite-latest.db"
-log "Copying SQLite database to ${sqlite_backup_file}..."
+sqlite_backup_file_zst="${BACKUP_DIR}/bfstats-sqlite-latest.db.zst"
+log "Compressing SQLite database directly to ${sqlite_backup_file_zst}..."
 
 start=$(date +%s)
-cp "$db" "$sqlite_backup_file"
+zstd -f --ultra --long -T0 "$db" -o "$sqlite_backup_file_zst"
 end=$(date +%s)
 elapsed=$((end - start))
 
-sqlite_backup_size=$(du -sh "$sqlite_backup_file" | cut -f1)
-log "Copy complete (${elapsed}s, size: ${sqlite_backup_size})"
+sqlite_compressed_size=$(du -sh "$sqlite_backup_file_zst" | cut -f1)
+log "SQLite compressed backup complete (${elapsed}s, size: ${sqlite_compressed_size})"
 
 # ── Phase 7: stop maintenance mode and restart Neo4j immediately ──────────────
-# Nothing from here on needs the cluster: both copies are taken.
+# Both compressed archives are safely written to /backup; cluster can resume.
 log "Disabling maintenance mode and restarting Neo4j..."
 if restore_cluster; then
   restored=1   # cluster is back to normal — the trap must not redo this
@@ -780,14 +808,7 @@ else
   log "WARNING: restore failed — carrying on with the upload; retried once the archives are in Azure"
 fi
 
-# ── Phase 8: compress both files with zstd ───────────────────────────────────
-neo4j_backup_file_zst=$(compress_and_report "$neo4j_backup_file" "Neo4j backup")
-neo4j_compressed_size=$(du -sh "$neo4j_backup_file_zst" | cut -f1)
-
-sqlite_backup_file_zst=$(compress_and_report "$sqlite_backup_file" "SQLite backup")
-sqlite_compressed_size=$(du -sh "$sqlite_backup_file_zst" | cut -f1)
-
-# ── Phase 9: upload both to Azure ─────────────────────────────────────────────
+# ── Phase 8: upload both compressed archives to Azure ─────────────────────────
 upload_to_azure "$neo4j_backup_file_zst" "Neo4j backup"
 upload_to_azure "$sqlite_backup_file_zst" "SQLite backup"
 
@@ -829,15 +850,21 @@ if [ -n "${E2E_GH_TOKEN:-}" ]; then
   fixture="${e2e_dir}/template.db"
   mkdir -p "$e2e_dir"
 
+  # Uncompress database stream for e2e fixture generator
+  raw_db_for_e2e="${e2e_dir}/source_raw.db"
+  log "Decompressing temporary SQLite copy for E2E fixture generation..."
+  zstd -d "$sqlite_backup_file_zst" -o "$raw_db_for_e2e"
+
   if (
     install_gh
-    build_e2e_fixture "$sqlite_backup_file" "$fixture"
+    build_e2e_fixture "$raw_db_for_e2e" "$fixture"
     publish_e2e_fixture "$fixture" "${E2E_GH_REPO:-sila-skandia/bfstats}"
   ); then
     seed_status=published
   else
     seed_status=failed
   fi
+  rm -f "$raw_db_for_e2e" 2>/dev/null || true
   echo "" >&2
 else
   log "E2E_GH_TOKEN not set — skipping the seed DB"
