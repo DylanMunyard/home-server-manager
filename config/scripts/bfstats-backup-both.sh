@@ -776,7 +776,7 @@ neo4j_backup_file_zst="${BACKUP_DIR}/bfstats-neo4j-latest.tar.zst"
 log "Streaming Neo4j data into ${neo4j_backup_file_zst} (zstd compressed)..."
 
 start=$(date +%s)
-tar -C "$pvc_path" -cf - . | zstd -f --ultra --long -T0 -o "$neo4j_backup_file_zst"
+tar -C "$pvc_path" -cf - . | zstd -v -f --ultra --long -T0 -o "$neo4j_backup_file_zst"
 end=$(date +%s)
 elapsed=$((end - start))
 
@@ -802,7 +802,7 @@ sqlite_backup_file_zst="${BACKUP_DIR}/bfstats-sqlite-latest.db.zst"
 log "Compressing SQLite database directly to ${sqlite_backup_file_zst}..."
 
 start=$(date +%s)
-zstd -f --ultra --long -T0 "$db" -o "$sqlite_backup_file_zst"
+zstd -v -f --ultra --long -T0 "$db" -o "$sqlite_backup_file_zst"
 end=$(date +%s)
 elapsed=$((end - start))
 
