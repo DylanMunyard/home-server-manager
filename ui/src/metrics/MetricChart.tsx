@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState, useCallback } from 'react';
 import { scaleLinear } from '@visx/scale';
 import { AreaClosed, LinePath, Line } from '@visx/shape';
 import { curveMonotoneX } from '@visx/curve';
@@ -17,6 +17,8 @@ type Props = {
   threshold?: number;
   /** 'spark' = bare line+fill; 'full' = axes + gridless ticks. */
   variant?: 'spark' | 'full';
+  /** Value unit suffix or formatter for tooltip (e.g. '%', '°C', 'GiB'). */
+  unit?: string;
 };
 
 const MARGIN = { spark: { t: 2, r: 1, b: 2, l: 1 }, full: { t: 8, r: 8, b: 20, l: 34 } };
@@ -26,9 +28,15 @@ function hhmm(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function MetricChart({ data, height, yMax, threshold, variant = 'spark' }: Props) {
+function hhmmss(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+export function MetricChart({ data, height, yMax, threshold, variant = 'spark', unit }: Props) {
   const { ref, width } = useMeasure<HTMLDivElement>();
   const m = MARGIN[variant];
+  const [hoveredPoint, setHoveredPoint] = useState<Point | null>(null);
 
   const { xScale, yScale, innerW, innerH, over } = useMemo(() => {
     const innerW = Math.max(0, width - m.l - m.r);
@@ -47,13 +55,49 @@ export function MetricChart({ data, height, yMax, threshold, variant = 'spark' }
     };
   }, [data, width, height, yMax, threshold, m.l, m.r, m.t, m.b]);
 
+  const handlePointerMove = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+    if (!data.length || innerW <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left - m.l;
+    if (mouseX < 0 || mouseX > innerW) {
+      setHoveredPoint(null);
+      return;
+    }
+    const xVal = xScale.invert(mouseX);
+    let closest = data[0];
+    let minDiff = Math.abs(data[0].x - xVal);
+    for (let i = 1; i < data.length; i++) {
+      const diff = Math.abs(data[i].x - xVal);
+      if (diff < minDiff) {
+        minDiff = diff;
+        closest = data[i];
+      }
+    }
+    setHoveredPoint(closest);
+  }, [data, innerW, m.l, xScale]);
+
+  const handlePointerLeave = useCallback(() => {
+    setHoveredPoint(null);
+  }, []);
+
   const stroke = over ? 'var(--err)' : 'var(--ink)';
   const fill = over ? 'var(--err)' : 'var(--accent)';
 
+  const tooltipX = hoveredPoint ? xScale(hoveredPoint.x) : 0;
+  const tooltipY = hoveredPoint ? yScale(hoveredPoint.y) : 0;
+
   return (
-    <div ref={ref} className="mchart" style={{ width: '100%', height }}>
+    <div ref={ref} className="mchart" style={{ width: '100%', height, position: 'relative' }}>
       {width > 0 && (
-        <svg width={width} height={height} role="img" aria-label="metric trend">
+        <svg
+          width={width}
+          height={height}
+          role="img"
+          aria-label="metric trend"
+          onPointerMove={handlePointerMove}
+          onPointerLeave={handlePointerLeave}
+          style={{ cursor: data.length > 0 ? 'crosshair' : 'default' }}
+        >
           <Group left={m.l} top={m.t}>
             {data.length > 0 && (
               <>
@@ -86,6 +130,27 @@ export function MetricChart({ data, height, yMax, threshold, variant = 'spark' }
                 strokeOpacity={0.5}
               />
             )}
+            {hoveredPoint && (
+              <>
+                <Line
+                  from={{ x: tooltipX, y: 0 }}
+                  to={{ x: tooltipX, y: innerH }}
+                  stroke="var(--ink-3)"
+                  strokeWidth={1}
+                  strokeDasharray="2,2"
+                  pointerEvents="none"
+                />
+                <circle
+                  cx={tooltipX}
+                  cy={tooltipY}
+                  r={3.5}
+                  fill={stroke}
+                  stroke="var(--bg-card, #111)"
+                  strokeWidth={1.5}
+                  pointerEvents="none"
+                />
+              </>
+            )}
             {variant === 'full' && (
               <>
                 <AxisLeft
@@ -108,6 +173,30 @@ export function MetricChart({ data, height, yMax, threshold, variant = 'spark' }
             )}
           </Group>
         </svg>
+      )}
+
+      {hoveredPoint && (
+        <div
+          style={{
+            position: 'absolute',
+            left: `${Math.min(Math.max(m.l + tooltipX - 45, 4), width - 96)}px`,
+            top: `${Math.max(m.t + tooltipY - 34, 2)}px`,
+            background: 'var(--bg-1, #18181b)',
+            border: '1px solid var(--line-soft, #3f3f46)',
+            borderRadius: '4px',
+            padding: '2px 6px',
+            fontSize: '11px',
+            fontFamily: 'monospace',
+            color: 'var(--ink, #fff)',
+            pointerEvents: 'none',
+            whiteSpace: 'nowrap',
+            boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+            zIndex: 10,
+          }}
+        >
+          <b>{hoveredPoint.y.toFixed(1)}{unit ?? ''}</b>
+          <span style={{ color: 'var(--ink-3, #a1a1aa)', marginLeft: '6px' }}>{hhmmss(hoveredPoint.x)}</span>
+        </div>
       )}
     </div>
   );

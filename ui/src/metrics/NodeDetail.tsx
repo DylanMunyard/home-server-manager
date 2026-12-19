@@ -7,8 +7,8 @@ import { cpuSeries, memSeries, tempSeries, diskSeries, pathSeries, latest, mount
 
 const FULL_H = 150;
 
-function Chart({ title, value, data, yMax, threshold }: {
-  title: string; value: string; data: Point[]; yMax?: number; threshold?: number;
+function Chart({ title, value, data, yMax, threshold, unit }: {
+  title: string; value: string; data: Point[]; yMax?: number; threshold?: number; unit?: string;
 }) {
   return (
     <section className="ndchart">
@@ -16,7 +16,7 @@ function Chart({ title, value, data, yMax, threshold }: {
         <span className="ndchart-title">{title}</span>
         <span className="ndchart-val">{value}</span>
       </header>
-      <MetricChart data={data} height={FULL_H} yMax={yMax} threshold={threshold} variant="full" />
+      <MetricChart data={data} height={FULL_H} yMax={yMax} threshold={threshold} variant="full" unit={unit} />
     </section>
   );
 }
@@ -49,16 +49,16 @@ export function NodeDetail({ node, thresholds, onClose }: {
 
       {last && (
         <div className="nodedetail-charts">
-          <Chart title="cpu %" value={`${last.cpu.toFixed(1)}%`} data={cpuSeries(node.samples)} yMax={100} threshold={thresholds.cpu} />
+          <Chart title="cpu %" value={`${last.cpu.toFixed(1)}%`} data={cpuSeries(node.samples)} yMax={100} threshold={thresholds.cpu} unit="%" />
           <Chart
             title="memory %"
             value={`${memPct.toFixed(0)}% · ${gib(last.mem.used)}/${gib(last.mem.total)} GiB`}
-            data={memSeries(node.samples)} yMax={100} threshold={thresholds.mem}
+            data={memSeries(node.samples)} yMax={100} threshold={thresholds.mem} unit="%"
           />
           <Chart
             title="temp °C"
             value={last.temp === null ? 'no sensors' : `${last.temp}°C`}
-            data={tempSeries(node.samples)} threshold={thresholds.temp}
+            data={tempSeries(node.samples)} threshold={thresholds.temp} unit="°C"
           />
           {mountsOf(node).map((mt) => {
             const d = last.disk.find((x) => x.mount === mt)!;
@@ -67,7 +67,7 @@ export function NodeDetail({ node, thresholds, onClose }: {
                 key={mt}
                 title={`disk ${mt}`}
                 value={`${pct(d.used, d.total).toFixed(0)}% · ${d.used}/${d.total} GiB`}
-                data={diskSeries(node.samples, mt)} yMax={100} threshold={thresholds.disk}
+                data={diskSeries(node.samples, mt)} yMax={100} threshold={thresholds.disk} unit="%"
               />
             );
           })}
@@ -77,7 +77,7 @@ export function NodeDetail({ node, thresholds, onClose }: {
               key={p.label}
               title={`path ${p.label}`}
               value={p.used === null ? 'unreadable' : `${p.used.toFixed(1)} GiB`}
-              data={pathSeries(node.samples, p.label)}
+              data={pathSeries(node.samples, p.label)} unit=" GiB"
             />
           ))}
         </div>
