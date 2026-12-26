@@ -113,17 +113,25 @@ locate_db() {
     return
   fi
 
-  local pvc_name=$(kubectl get deployment bf42-stats -n "$NS" -o jsonpath='{.spec.template.spec.volumes[?(@.persistentVolumeClaim)].persistentVolumeClaim.claimName}' 2>/dev/null)
-  if [ -z "$pvc_name" ]; then
-    log "ERROR: Could not find bf42-stats PVC name from deployment"
-    exit 1
+  # stats-data is mounted at /mnt/data; the other PVCs hold recordings.
+  local pvc_name pv_name pv_path
+  if ! pvc_name=$(kubectl get deployment "$APP_DEP" -n "$NS" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="stats-data")].persistentVolumeClaim.claimName}') || [ -z "$pvc_name" ]; then
+    log "ERROR: Could not resolve stats-data PVC from deployment $APP_DEP"
+    return 1
+  fi
+  if ! pv_name=$(kubectl get pvc "$pvc_name" -n "$NS" -o jsonpath='{.spec.volumeName}') || [ -z "$pv_name" ]; then
+    log "ERROR: Could not resolve bound PV for PVC $pvc_name"
+    return 1
+  fi
+  if ! pv_path=$(kubectl get pv "$pv_name" -o jsonpath='{.spec.hostPath.path}{.spec.local.path}') || [[ "$pv_path" != /* ]]; then
+    log "ERROR: Could not resolve host path for PV $pv_name"
+    return 1
   fi
 
-  db=$(find /var/lib/rancher/k3s/storage /mnt -maxdepth 5 -type f -name "playertracker.db" 2>/dev/null | head -1)
-  if [ -z "$db" ]; then
-    log "ERROR: Could not find playertracker.db in known mount paths"
-    log "Hint: Set DB_PATH parameter with the correct path"
-    exit 1
+  db="${pv_path%/}/playertracker.db"
+  if [ ! -f "$db" ]; then
+    log "ERROR: SQLite DB not found on bound PV $pv_name: $db"
+    return 1
   fi
 
   log "Located database at: $db"
